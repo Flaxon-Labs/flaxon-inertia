@@ -1,23 +1,20 @@
-"""Flaxon Inertia - Inertia.js integration plugin for Flaxon framework."""
+"""Flaxon Inertia - Inertia.js integration plugin for Flaxon."""
 
-from .plugin import InertiaPlugin
-from .response import InertiaResponse, InertiaRedirect, inertia
-from .shared import share, SharedData
-from .types import Props, Page, Component, LazyProp
 from .asset import AssetManager
+from .plugin import InertiaConfig, InertiaPlugin
+from .response import InertiaRedirect, InertiaResponse
+from .shared import LazyProp, SharedData, lazy, share
 
 __all__ = [
-    "InertiaPlugin",
-    "InertiaResponse",
-    "InertiaRedirect",
-    "inertia",
-    "share",
-    "SharedData",
-    "Props",
-    "Page",
-    "Component",
-    "LazyProp",
     "AssetManager",
+    "InertiaConfig",
+    "InertiaPlugin",
+    "InertiaRedirect",
+    "InertiaResponse",
+    "LazyProp",
+    "SharedData",
+    "lazy",
+    "share",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

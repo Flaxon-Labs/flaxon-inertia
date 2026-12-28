@@ -12,396 +12,213 @@
 
 **Inertia.js** integration plugin for Flaxon framework.
 
-## Table of Contents
+## Contents
 
-* [What is Inertia.js?](#what-is-inertiajs)
-* [Features](#features)
-* [Installation](#installation)
-* [Quick Start](#quick-start)
-
-  * [1. Install and Configure Plugin](#1-install-and-configure-plugin)
-  * [2. Create Root Template](#2-create-root-template)
-  * [3. Setup Frontend](#3-setup-frontend)
-  * [4. Create Pages](#4-create-pages)
-* [Configuration](#configuration)
-
-  * [Environment Variables](#environment-variables)
-  * [With Flaxon Config](#with-flaxon-config)
-* [Advanced Usage](#advanced-usage)
-
-  * [Shared Data](#shared-data)
-  * [Lazy Props](#lazy-props)
-  * [Flash Messages](#flash-messages)
-  * [Server-Side Rendering (SSR)](#server-side-rendering-ssr)
-  * [Custom User Mapper](#custom-user-mapper)
-* [Routes](#routes)
-* [Testing](#testing)
-* [Frontend Examples](#frontend-examples)
-
-  * [React](#react)
-  * [Vue 3](#vue-3)
-  * [Svelte](#svelte)
-* [Security Best Practices](#security-best-practices)
-* [Roadmap](#roadmap)
-* [Contributing](#contributing)
-* [License](#license)
-* [Support](#support)
-* [Related Plugins](#related-plugins)
-
-## What is Inertia.js?
-
-Inertia.js is a framework that lets you build full-stack applications with a Python backend and modern JavaScript frontend (React, Vue, Svelte) without building a separate REST API. It serves as the "glue" that binds your backend and frontend together.
-
-## Features
-
-* 🚀 **Full-stack development** — Build modern apps with Python backend + JS frontend
-* 📦 **No API required** — Backend and frontend communicate seamlessly
-* ⚡ **Fast development** — No need to maintain separate API endpoints
-* 🔄 **Partial reloads** — Only update what changes
-* 📊 **Shared data** — Automatically share data across pages
-* 🎯 **Lazy loading** — Load data on demand for better performance
-* 💬 **Flash messages** — Easy session-based notifications
-* 🖥️ **SSR Support** — Optional server-side rendering
-* 🎨 **Framework agnostic** — Works with React, Vue, Svelte, and more
+- [Installation](#installation)
+- [Usage](#usage)
+- [Frontend (React)](#frontend-react)
+- [Props](#props)
+- [Forms, flash and errors](#forms-flash-and-errors)
+- [Configuration](#configuration)
+- [CSRF protection](#csrf-protection)
+- [Server-side rendering](#server-side-rendering)
+- [Testing](#testing)
+- [Production notes](#production-notes)
+- [Upgrading from 0.1.0](#upgrading-from-010)
 
 ## Installation
 
-```bash
-pip install flaxon-inertia
-```
-
-For server-side rendering support:
+Requires Python 3.11+ and Flaxon 0.4.x.
 
 ```bash
-pip install flaxon-inertia[ssr]
+git clone https://github.com/Flaxon-Labs/flaxon-inertia.git
+cd flaxon-inertia
+pip install .
 ```
 
-## Quick Start
-
-### 1. Install and Configure Plugin
+## Usage
 
 ```python
-from flaxon import Flaxon
-from flaxon_inertia import InertiaPlugin
+import os
+from flaxon import Flaxon, Request
+from flaxon_inertia import InertiaPlugin, lazy
 
 app = Flaxon("my-app")
-
-app.plugins.load_plugin(InertiaPlugin(
+inertia = InertiaPlugin(
     root_template="templates/app.html",
-    asset_version="v1.0.0",
-))
+    asset_version="1",  # change on every deploy
+    csrf_secret=os.environ["CSRF_SECRET"],
+    # secure_cookies=False,  # local HTTP development only
+).init_app(app)
 
 @app.get("/")
-async def home():
-    return inertia.render("Home", {
-        "title": "Welcome to Flaxon Inertia",
-        "features": ["Fast", "Modern", "Python"],
-    })
+async def home(request: Request):
+    return await inertia.render("Home", {"stats": lazy(load_stats)}, request)
+
+@app.post("/items")
+async def create(request: Request):
+    data = await request.json()
+    if not data.get("name"):
+        return inertia.redirect(request, "/", errors={"name": "Name is required"})
+    return inertia.redirect(request, "/", flash={"success": "Saved"})
 ```
 
-### 2. Create Root Template
+`templates/app.html` (put your own script tag after the placeholder):
 
 ```html
-<!-- templates/app.html -->
-<!DOCTYPE html>
+<!doctype html>
 <html>
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Flaxon Inertia</title>
-    <link rel="stylesheet" href="/css/app.css">
-</head>
-<body>
-    <div id="app" data-page="{{ page | tojson }}"></div>
-    <script src="/js/app.js"></script>
-</body>
+<head><meta charset="utf-8">{{ inertia_head }}</head>
+<body>{{ inertia_body }}<script src="/static/app.js"></script></body>
 </html>
 ```
 
-### 3. Setup Frontend
+The plugin writes page data to a `data-page` attribute, which `@inertiajs/react@2` reads.
+The usage example assumes you define `load_stats`.
 
-```javascript
-// app.js
-import { createApp, h } from 'vue'
-import { createInertiaApp } from '@inertiajs/vue3'
-
-createInertiaApp({
-    resolve: name => import(`./pages/${name}.vue`),
-    setup({ el, App, props, plugin }) {
-        createApp({ render: () => h(App, props) })
-            .use(plugin)
-            .mount(el)
-    },
-})
-```
-
-### 4. Create Pages
-
-```vue
-<!-- pages/Home.vue -->
-<script setup>
-defineProps({
-    title: String,
-    features: Array,
-})
-</script>
-
-<template>
-    <div>
-        <h1>{{ title }}</h1>
-        <ul>
-            <li v-for="feature in features" :key="feature">
-                {{ feature }}
-            </li>
-        </ul>
-    </div>
-</template>
-```
-
-## Configuration
-
-### Environment Variables
+## Frontend (React)
 
 ```bash
-# Asset version for cache busting
-INERTIA_ASSET_VERSION=v1.0.0
-
-# SSR configuration
-INERTIA_SSR_ENABLED=true
-INERTIA_SSR_HOST=localhost
-INERTIA_SSR_PORT=13714
-
-# Root template location
-INERTIA_ROOT_TEMPLATE=templates/app.html
+npm install react@18 react-dom@18 @inertiajs/react@2
+npm install -D esbuild
 ```
 
-### With Flaxon Config
-
-```python
-app = Flaxon("my-app", config={
-    "INERTIA_ROOT_TEMPLATE": "templates/app.html",
-    "INERTIA_ASSET_VERSION": "v1.0.0",
-    "INERTIA_SSR_ENABLED": True,
-    "INERTIA_SSR_HOST": "localhost",
-    "INERTIA_SSR_PORT": 13714,
-})
-
-plugin = InertiaPlugin.from_config(app.config)
-app.plugins.load_plugin(plugin)
-```
-
-## Advanced Usage
-
-### Shared Data
-
-Share data across all pages:
-
-```python
-from flaxon_inertia import share
-
-@share("user")
-def get_user(request):
-    """Share user data across all pages."""
-    return request.session.get("user")
-
-@share("notifications")
-async def get_notifications(request):
-    """Share notifications across all pages."""
-    return await notification_service.get_for_user(request.user)
-
-# Or directly in plugin config
-app.plugins.load_plugin(InertiaPlugin(
-    root_template="templates/app.html",
-    shared_data={
-        "app_name": "My App",
-        "user": get_user,
-        "notifications": get_notifications,
-    }
-))
-```
-
-### Lazy Props
-
-Load data only when needed:
-
-```python
-from flaxon_inertia import lazy
-
-@app.get("/dashboard")
-async def dashboard(request):
-    return inertia.render("Dashboard", {
-        # Loaded immediately
-        "user": request.user,
-        
-        # Loaded on demand (partial reload)
-        "stats": lazy(lambda: get_dashboard_stats()),
-        "recent_activity": lazy(lambda: get_recent_activity()),
-        "notifications": lazy(lambda: get_notifications()),
-    })
-```
-
-### Flash Messages
-
-Show temporary notifications:
-
-```python
-@app.post("/users")
-async def create_user(request):
-    data = await request.json()
-    user = await create_user(data)
-    
-    return inertia.redirect(
-        "/users",
-        flash={"success": f"User {user.name} created!"}
-    )
-
-@app.post("/login")
-async def login(request):
-    if not await authenticate(request):
-        return inertia.redirect(
-            "/login",
-            flash={"error": "Invalid credentials"}
-        )
-    
-    return inertia.redirect(
-        "/dashboard",
-        flash={"success": "Welcome back!"}
-    )
-```
-
-### Server-Side Rendering (SSR)
-
-Enable SSR for better SEO and performance:
-
-```python
-app.plugins.load_plugin(InertiaPlugin(
-    root_template="templates/app.html",
-    ssr_enabled=True,
-    ssr_host="localhost",
-    ssr_port=13714,
-))
-```
-
-Start the SSR server:
-
-```bash
-node ssr.js
-```
-
-### Custom User Mapper
-
-Map Inertia page data to your app's user model:
-
-```python
-def map_user(google_user):
-    """Map Google user to app user for Inertia."""
-    return {
-        "id": google_user.id,
-        "name": google_user.name,
-        "email": google_user.email,
-        "avatar": google_user.picture,
-    }
-
-# Use with OAuth plugin
-@app.get("/auth/google/callback")
-async def google_callback(request):
-    # ... OAuth flow ...
-    user = map_user(google_user)
-    return inertia.redirect(
-        "/dashboard",
-        flash={"success": f"Welcome {user['name']}!"}
-    )
-```
-
-## Routes
-
-| Route | Method   | Description                          |
-| ----- | -------- | ------------------------------------ |
-| Any   | GET/POST | Inertia handles routing via frontend |
-
-All routes are handled by Inertia's client-side routing. The backend only needs to render the initial page and handle form submissions.
-
-## Testing
-
-```bash
-# Run all tests
-pytest
-
-# Run with coverage
-pytest --cov=flaxon_inertia
-
-# Run specific test
-pytest tests/test_response.py -v
-```
-
-## Frontend Examples
-
-### React
+`frontend/main.jsx`:
 
 ```jsx
 import { createRoot } from 'react-dom/client'
 import { createInertiaApp } from '@inertiajs/react'
+import Home from './pages/Home'
+
+const pages = { Home }
 
 createInertiaApp({
-    resolve: name => import(`./pages/${name}.jsx`),
-    setup({ el, App, props }) {
-        createRoot(el).render(<App {...props} />)
-    },
+  resolve: name => pages[name],
+  setup({ el, App, props }) {
+    createRoot(el).render(<App {...props} />)
+  },
 })
 ```
 
-### Vue 3
+`frontend/pages/Home.jsx`:
 
-```javascript
-import { createApp, h } from 'vue'
-import { createInertiaApp } from '@inertiajs/vue3'
+```jsx
+import { useForm } from '@inertiajs/react'
 
-createInertiaApp({
-    resolve: name => import(`./pages/${name}.vue`),
-    setup({ el, App, props, plugin }) {
-        createApp({ render: () => h(App, props) })
-            .use(plugin)
-            .mount(el)
-    },
-})
+export default function Home({ flash, errors }) {
+  const form = useForm({ name: '' })
+
+  return (
+    <form onSubmit={e => { e.preventDefault(); form.post('/items') }}>
+      {flash.success && <p role="status">{flash.success}</p>}
+      <input aria-label="Name" value={form.data.name}
+             onChange={e => form.setData('name', e.target.value)} />
+      {errors.name && <p role="alert">{errors.name}</p>}
+      <button disabled={form.processing}>Save</button>
+    </form>
+  )
+}
 ```
 
-### Svelte
+Build it, then serve the folder from your Flaxon app with
+`app.mount_static("/static", "static")`:
 
-```javascript
-import { mount } from 'svelte'
-import { createInertiaApp } from '@inertiajs/svelte'
-
-createInertiaApp({
-    resolve: name => import(`./pages/${name}.svelte`),
-    setup({ el, App, props }) {
-        mount(App, { target: el, props })
-    },
-})
+```bash
+npx esbuild frontend/main.jsx --bundle --minify --jsx=automatic \
+  --define:process.env.NODE_ENV='"production"' --outfile=static/app.js
 ```
 
-## Security Best Practices
+## Props
 
-✅ Use CSRF protection for form submissions
+| Kind | Example | When it is computed |
+| --- | --- | --- |
+| Value | `"title": "Home"` | Sent as is |
+| Callable | `"user": get_user` | When included in a response; may be `async` and may take `request` |
+| Lazy | `"stats": lazy(load_stats)` | Only when a partial reload asks for it |
 
-✅ Validate all input data
+Request a lazy prop from React with `router.reload({ only: ['stats'] })`.
+Props must be JSON serializable.
 
-✅ Use secure cookies for sessions
+Share props with every page:
 
-✅ Sanitize data before passing to frontend
+```python
+from flaxon_inertia import share
 
-✅ Keep asset versions unique per deployment
+@share("app_name")
+def app_name():
+    return "My App"
+```
 
-## Roadmap
+`@share` is global to the process. Use `InertiaPlugin(shared_data={...})` for
+props belonging to one app. Page props override shared props with the same name.
+`flash` and `errors` are reserved.
 
-| Version | Features                                                  |
-| ------- | --------------------------------------------------------- |
-| 0.1.0   | Basic Inertia integration, response handling, shared data |
-| 0.2.0   | Partial reloads, lazy props, flash messages               |
-| 0.3.0   | Server-side rendering (SSR) support                       |
-| 0.4.0   | Vite/Webpack integration helpers                          |
-| 0.5.0   | TypeScript type definitions                               |
-| 0.6.0   | CSRF protection built-in                                  |
+## Forms, flash and errors
+
+Finish every write with `inertia.redirect(request, url, flash=..., errors=...)`.
+It returns a 303 redirect. The messages appear in the next page's `flash` and
+`errors` props, once. For external sites use a normal link.
+
+## Configuration
+
+Pass options to `InertiaPlugin(...)`:
+
+| Option | Default | Environment variable |
+| --- | --- | --- |
+| `root_template` | `templates/app.html` | `INERTIA_ROOT_TEMPLATE` |
+| `asset_version` | `1.0.0` (or `ASSET_VERSION`) | `INERTIA_ASSET_VERSION` |
+| `csrf_secret` | off | `INERTIA_CSRF_SECRET` |
+| `secure_cookies` | `True` | `INERTIA_SECURE_COOKIES` |
+| `flash_key` | `inertia_flash` | `INERTIA_FLASH_KEY` |
+| `ssr_enabled` | `False` | `INERTIA_SSR_ENABLED` |
+| `ssr_host` | `localhost` | `INERTIA_SSR_HOST` |
+| `ssr_port` | `13714` | `INERTIA_SSR_PORT` |
+| `ssr_timeout` | `5.0` | `INERTIA_SSR_TIMEOUT` |
+
+Environment variables are read when no `config` object is given; keyword options
+override them. `InertiaPlugin.from_config(app.config)` reads the same
+`INERTIA_*` names from a mapping. The template path is resolved from the current
+working directory, so pass an absolute path if you start the app elsewhere.
+
+## CSRF protection
+
+Set `csrf_secret` to a long random value, shared by all workers:
+
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Inertia sends the token automatically. A missing or expired token gets a 403.
+
+## Server-side rendering
+
+Set `ssr_enabled=True` and run an Inertia SSR server that answers
+`POST /render`. See the [Inertia SSR guide](https://inertiajs.com/server-side-rendering).
+If it fails, the page is rendered in the browser and a warning is logged.
+
+## Testing
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+## Production notes
+
+- Flash and errors use Flaxon sessions. With several workers or servers, configure a shared session store.
+- The default session cookie and CSRF cookie need HTTPS.
+- CSRF tokens last one hour and are refreshed on every Inertia page response.
+- CSRF protection applies to every unsafe request in the app, including non-Inertia API routes.
+- SSR is optional (`ssr_enabled=True`) and falls back to client rendering on failure.
+- Authentication, authorization, input validation and rate limiting are your app's job.
+
+## Upgrading from 0.1.0
+
+- Call `init_app(app)` rather than the un-awaited `load_plugin`.
+- `await inertia.render(component, props, request)` replaces the static `inertia.render`.
+- `inertia.redirect(request, url, flash=...)` now takes the request.
+- Use `{{ inertia_body }}` in the root template.
+- Errors in shared props are no longer silently turned into `null`.
 
 ## Contributing
 

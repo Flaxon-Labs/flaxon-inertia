@@ -1,197 +1,180 @@
 """Inertia.js plugin for Flaxon."""
 
+from __future__ import annotations
+
 import os
-import asyncio
-
-from typing import Optional, Dict, Any, Callable, List, Union
 from dataclasses import dataclass
+from typing import Any
+from urllib.parse import quote
 
-from flaxon import Flaxon
-from flaxon.plugins import Plugin
 from flaxon.http import Request, Response
+from flaxon.plugins import Plugin
+from flaxon.security.csrf import CSRF, CSRFMiddleware
 
-from .response import InertiaResponse, InertiaRedirect
-from .renderer import InertiaRenderer
-from .shared import SharedData, LazyProp
 from .asset import AssetManager
 from .middleware import InertiaMiddleware
-from .types import Props, Component
+from .renderer import InertiaRenderer
+from .response import InertiaRedirect, InertiaResponse
+from .shared import LazyProp, SharedData, resolve
+
+
+def _env_bool(name: str) -> bool:
+    return os.environ.get(name, "").lower() in {"1", "true", "yes"}
 
 
 @dataclass
 class InertiaConfig:
-    """Configuration for Inertia plugin."""
     root_template: str = "templates/app.html"
-    asset_version: Optional[str] = None
+    asset_version: str | None = None
     ssr_enabled: bool = False
     ssr_host: str = "localhost"
     ssr_port: int = 13714
     ssr_timeout: float = 5.0
-    shared_data: Optional[Dict[str, Any]] = None
     flash_key: str = "inertia_flash"
-    version_key: str = "inertia_version"
-    
+    csrf_secret: str | None = None
+    secure_cookies: bool = True
+
     @classmethod
-    def from_env(cls) -> "InertiaConfig":
-        return cls(
-            root_template=os.environ.get("INERTIA_ROOT_TEMPLATE", "templates/app.html"),
-            asset_version=os.environ.get("INERTIA_ASSET_VERSION"),
-            ssr_enabled=os.environ.get("INERTIA_SSR_ENABLED", "").lower() == "true",
-            ssr_host=os.environ.get("INERTIA_SSR_HOST", "localhost"),
-            ssr_port=int(os.environ.get("INERTIA_SSR_PORT", "13714")),
-            ssr_timeout=float(os.environ.get("INERTIA_SSR_TIMEOUT", "5.0")),
-            flash_key=os.environ.get("INERTIA_FLASH_KEY", "inertia_flash"),
-            version_key=os.environ.get("INERTIA_VERSION_KEY", "inertia_version"),
-        )
+    def from_mapping(cls, values: Any) -> InertiaConfig:
+        config = cls()
+        for name in cls.__dataclass_fields__:
+            value = values.get(f"INERTIA_{name.upper()}")
+            if value is not None:
+                setattr(config, name, value)
+        return config
+
+    @classmethod
+    def from_env(cls) -> InertiaConfig:
+        config = cls.from_mapping(os.environ)
+        config.ssr_port = int(config.ssr_port)
+        config.ssr_timeout = float(config.ssr_timeout)
+        if "INERTIA_SSR_ENABLED" in os.environ:
+            config.ssr_enabled = _env_bool("INERTIA_SSR_ENABLED")
+        if "INERTIA_SECURE_COOKIES" in os.environ:
+            config.secure_cookies = _env_bool("INERTIA_SECURE_COOKIES")
+        return config
 
 
 class InertiaPlugin(Plugin):
-    """Inertia.js integration plugin for Flaxon."""
-    
     name = "inertia"
-    version = "0.1.0"
-    
+    version = "0.2.0"
+
     def __init__(
         self,
-        root_template: Optional[str] = None,
-        asset_version: Optional[str] = None,
-        ssr_enabled: bool = False,
-        ssr_host: str = "localhost",
-        ssr_port: int = 13714,
-        ssr_timeout: float = 5.0,
-        shared_data: Optional[Dict[str, Any]] = None,
-        flash_key: str = "inertia_flash",
-        version_key: str = "inertia_version",
-        config: Optional[InertiaConfig] = None,
-    ):
-        if config:
-            self.config = config
-        else:
-            env_config = InertiaConfig.from_env()
-            self.config = InertiaConfig(
-                root_template=root_template or env_config.root_template,
-                asset_version=asset_version or env_config.asset_version,
-                ssr_enabled=ssr_enabled or env_config.ssr_enabled,
-                ssr_host=ssr_host or env_config.ssr_host,
-                ssr_port=ssr_port or env_config.ssr_port,
-                ssr_timeout=ssr_timeout or env_config.ssr_timeout,
-                shared_data=shared_data or env_config.shared_data or {},
-                flash_key=flash_key or env_config.flash_key,
-                version_key=version_key or env_config.version_key,
-            )
-        
+        config: InertiaConfig | None = None,
+        shared_data: dict[str, Any] | None = None,
+        **options: Any,
+    ) -> None:
+        self.config = config or InertiaConfig.from_env()
+        for key, value in options.items():
+            if key not in InertiaConfig.__dataclass_fields__:
+                raise TypeError(f"Unknown option: {key}")
+            setattr(self.config, key, value)
         self.asset_manager = AssetManager(self.config.asset_version)
-        self.shared_data = SharedData(self.config.shared_data or {})
-        self.renderer = InertiaRenderer(
-            root_template=self.config.root_template,
-            ssr_enabled=self.config.ssr_enabled,
-            ssr_host=self.config.ssr_host,
-            ssr_port=self.config.ssr_port,
-            ssr_timeout=self.config.ssr_timeout,
+        self.shared_data = SharedData(shared_data)
+        ssr_url = (
+            f"http://{self.config.ssr_host}:{self.config.ssr_port}/render"
+            if self.config.ssr_enabled
+            else None
         )
-        self._app = None
-    
-    def setup(self, app: Flaxon) -> None:
-        """Setup: store app reference, register middleware, load shared config."""
+        self.renderer = InertiaRenderer(self.config.root_template, ssr_url, self.config.ssr_timeout)
+        self._csrf = CSRF(self.config.csrf_secret) if self.config.csrf_secret else None
+        self._app: Any = None
+
+    @classmethod
+    def from_config(cls, values: Any) -> InertiaPlugin:
+        return cls(config=InertiaConfig.from_mapping(values))
+
+    @property
+    def version_string(self) -> str:
+        return self.asset_manager.get_version()
+
+    def setup(self, app: Any) -> None:
+        if self._app is app:
+            return
+        if self._app is not None:
+            raise RuntimeError("InertiaPlugin is already attached to another app")
         self._app = app
         app.state.inertia = self
-        app.add_middleware(InertiaMiddleware, plugin_instance=self)
-
-        if hasattr(app, "config"):
-            shared = app.config.get("INERTIA_SHARED_DATA", {})
-            if shared:
-                self.shared_data.register_many(shared)
-
-    def on_startup(self) -> None:
-        """Startup: initialize the SSR renderer."""
-        asyncio.get_event_loop().create_task(self.renderer.startup())
-
-    def on_shutdown(self) -> None:
-        """Shutdown: cleanup renderer resources."""
-        asyncio.get_event_loop().create_task(self.renderer.shutdown())
-    
-    def add_middleware(self, app) -> Callable:
-        return InertiaMiddleware(app, self)
-    
-    async def render(
-        self,
-        component: Component,
-        props: Optional[Props] = None,
-        request: Optional[Request] = None,
-    ) -> Response:
-        """Render an Inertia page for either client routing or initial HTML load."""
-        props = props or {}
-        shared_props = await self.shared_data.get_all(request) if request else {}
-        
-        merged_props = {**shared_props, **props}
-        
-        # Handle Partial Reloads & Lazy Loading
-        if request and self.is_inertia_partial(request):
-            partial_component = self.get_partial_component(request)
-            if partial_component == component:
-                requested_keys = self.get_partial_data(request)
-                filtered_props = {}
-                for key, val in merged_props.items():
-                    if key in requested_keys:
-                        if isinstance(val, LazyProp):
-                            filtered_props[key] = await val.resolve(request)
-                        elif callable(val):
-                            filtered_props[key] = val(request)
-                        else:
-                            filtered_props[key] = val
-                merged_props = filtered_props
-        
-        # Filter out unresolved LazyProps for full reloads
-        final_props = {}
-        for key, val in merged_props.items():
-            if isinstance(val, LazyProp):
-                continue
-            final_props[key] = val
-
-        version = self.asset_manager.get_version()
-        page_data = {
-            "component": component,
-            "props": final_props,
-            "url": request.url.path if request else "/",
-            "version": version,
-        }
-        
-        # Initial Direct Browser Request -> Render HTML Document
-        if not request or not self.is_inertia_request(request):
-            render_result = await self.renderer.render(page_data)
-            return Response(
-                content=render_result["html"],
-                status_code=200,
-                headers={"Content-Type": "text/html; charset=utf-8"},
-                media_type="text/html",
+        app.add_middleware(InertiaMiddleware, plugin=self)
+        if self._csrf:
+            # Inertia's HTTP client echoes the XSRF-TOKEN cookie in X-XSRF-TOKEN.
+            app.add_middleware(
+                CSRFMiddleware, secret_key=self.config.csrf_secret, header_name="x-xsrf-token"
             )
-        
-        # Inertia AJAX Router Request -> Render JSON
-        return InertiaResponse(
-            component=component,
-            props=final_props,
-            version=version,
-            url=request.url.path if request else "/",
-        )
-    
-    def is_inertia_request(self, request: Request) -> bool:
-        return request.headers.get("x-inertia") is not None
-    
-    def is_inertia_partial(self, request: Request) -> bool:
-        return request.headers.get("x-inertia-partial-data") is not None
-    
-    def get_partial_component(self, request: Request) -> Optional[str]:
-        return request.headers.get("x-inertia-partial-component")
-    
-    def get_partial_data(self, request: Request) -> List[str]:
-        header = request.headers.get("x-inertia-partial-data")
-        if header:
-            return [k.strip() for k in header.split(",")]
-        return []
-    
-    def is_inertia_version_mismatch(self, request: Request) -> bool:
-        if request.method != "GET":
-            return False
-        current_version = self.asset_manager.get_version()
-        request_version = request.headers.get("x-inertia-version")
-        return request_version is not None and current_version != request_version
+        app.on_shutdown(self.renderer.close)
+
+    def init_app(self, app: Any) -> InertiaPlugin:
+        """Synchronous setup. Use this at module level."""
+        self.setup(app)
+        return self
+
+    def redirect(
+        self,
+        request: Request,
+        url: str,
+        *,
+        flash: dict[str, Any] | None = None,
+        errors: dict[str, str] | None = None,
+    ) -> InertiaRedirect:
+        """Redirect after a write, carrying flash messages or validation errors to the next page."""
+        if flash or errors:
+            request.session[self.config.flash_key] = {"flash": flash or {}, "errors": errors or {}}
+        return InertiaRedirect(url)
+
+    async def render(
+        self, component: str, props: dict[str, Any] | None, request: Request
+    ) -> Response:
+        is_inertia = request.headers.get("x-inertia") is not None
+        props = {**self.shared_data.all(), **(props or {})}
+
+        only: set[str] = set()
+        excluded: set[str] = set()
+        if is_inertia and request.headers.get("x-inertia-partial-component") == component:
+            only = self._keys(request, "x-inertia-partial-data")
+            excluded = self._keys(request, "x-inertia-partial-except")
+
+        resolved: dict[str, Any] = {}
+        for key, value in props.items():
+            if (only and key not in only) or key in excluded:
+                continue
+            if isinstance(value, LazyProp) and key not in only:
+                continue
+            resolved[key] = await resolve(value, request)
+
+        # Read the session only if the visitor already has one.
+        stored: dict[str, Any] = {}
+        if self._app is not None and request.cookies.get(self._app.sessions.cookie_name):
+            if request.session.get(self.config.flash_key):
+                stored = request.session.pop(self.config.flash_key)
+        resolved["flash"] = stored.get("flash", {})
+        resolved["errors"] = stored.get("errors", {})
+
+        url = quote(request.scope.get("root_path", "") + request.path, safe="/%:@")
+        query = request.scope.get("query_string", b"").decode("latin-1")
+        page = {
+            "component": component,
+            "props": resolved,
+            "url": f"{url}?{query}" if query else url,
+            "version": self.version_string,
+        }
+
+        if is_inertia:
+            response: Response = InertiaResponse(page)
+        else:
+            response = Response(
+                await self.renderer.render(page), media_type="text/html; charset=utf-8"
+            )
+        if self._csrf:
+            secure = "; Secure" if self.config.secure_cookies else ""
+            response.headers.add(
+                "set-cookie",
+                f"XSRF-TOKEN={self._csrf.generate_token()}; Path=/; SameSite=Lax{secure}",
+            )
+        return response
+
+    @staticmethod
+    def _keys(request: Request, header: str) -> set[str]:
+        return {
+            key.strip() for key in (request.headers.get(header) or "").split(",") if key.strip()
+        }
