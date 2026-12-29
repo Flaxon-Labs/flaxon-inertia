@@ -24,7 +24,7 @@
 - [Server-side rendering](#server-side-rendering)
 - [Testing](#testing)
 - [Production notes](#production-notes)
-- [Upgrading from 0.1.0](#upgrading-from-010)
+- [Upgrading from 1.x](#upgrading-from-1x)
 
 ## Installation
 
@@ -236,7 +236,7 @@ pytest
 - SSR is optional (`ssr_enabled=True`) and falls back to client rendering on failure.
 - Authentication, authorization, input validation and rate limiting are your app's job.
 
-## Upgrading from 0.1.0
+## Upgrading from 1.x
 
 - Call `init_app(app)` rather than the un-awaited `load_plugin`.
 - `await inertia.render(component, props, request)` replaces the static `inertia.render`.
