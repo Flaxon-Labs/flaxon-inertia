@@ -188,7 +188,31 @@ Set `csrf_secret` to a long random value, shared by all workers:
 python -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-Inertia sends the token automatically. A missing or expired token gets a 403.
+Inertia sends the token automatically. A missing or expired token is rejected. Non-Inertia requests get a 403.
+
+## History and sign out
+
+Without history encryption, Back can show private pages after sign out.
+
+```python
+inertia = InertiaPlugin(encrypt_history=True).init_app(app)
+
+# in your logout handler
+request.session.clear()
+return inertia.redirect(request, "/login", clear_history=True)
+```
+
+Encryption needs HTTPS or localhost, and `@inertiajs/react@2`.
+
+## Expired CSRF tokens
+
+A rejected Inertia request is redirected back with a fresh token,
+`errors.csrf` and `flash.error`, so the user can submit again.
+
+## Other helpers
+
+- `inertia.back(request, flash=..., errors=...)` returns to the previous page.
+- `inertia.location(request, url)` leaves the Inertia app, for external URLs.
 
 ## Server-side rendering
 

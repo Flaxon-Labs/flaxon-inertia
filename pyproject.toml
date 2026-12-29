@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flaxon-inertia"
-version = "0.2.0"
+version = "2.1.0"
 description = "Inertia.js integration plugin for Flaxon framework"
 readme = "README.md"
 authors = [{ name = "Aldane Hutchinson", email = "aldanehutchinson5@gmail.com" }]

@@ -9,9 +9,10 @@ from urllib.parse import quote
 
 from flaxon.http import Request, Response
 from flaxon.plugins import Plugin
-from flaxon.security.csrf import CSRF, CSRFMiddleware
+from flaxon.security.csrf import CSRF
 
 from .asset import AssetManager
+from .csrf import EXPIRED_COOKIE, InertiaCSRFMiddleware, referer_path
 from .middleware import InertiaMiddleware
 from .renderer import InertiaRenderer
 from .response import InertiaRedirect, InertiaResponse
@@ -33,6 +34,8 @@ class InertiaConfig:
     flash_key: str = "inertia_flash"
     csrf_secret: str | None = None
     secure_cookies: bool = True
+    encrypt_history: bool = False
+    csrf_message: str = "Your session expired. Please try again."
 
     @classmethod
     def from_mapping(cls, values: Any) -> InertiaConfig:
@@ -52,12 +55,14 @@ class InertiaConfig:
             config.ssr_enabled = _env_bool("INERTIA_SSR_ENABLED")
         if "INERTIA_SECURE_COOKIES" in os.environ:
             config.secure_cookies = _env_bool("INERTIA_SECURE_COOKIES")
+        if "INERTIA_ENCRYPT_HISTORY" in os.environ:
+            config.encrypt_history = _env_bool("INERTIA_ENCRYPT_HISTORY")
         return config
 
 
 class InertiaPlugin(Plugin):
     name = "inertia"
-    version = "0.2.0"
+    version = "2.1.0"
 
     def __init__(
         self,
@@ -100,7 +105,9 @@ class InertiaPlugin(Plugin):
         if self._csrf:
             # Inertia's HTTP client echoes the XSRF-TOKEN cookie in X-XSRF-TOKEN.
             app.add_middleware(
-                CSRFMiddleware, secret_key=self.config.csrf_secret, header_name="x-xsrf-token"
+                InertiaCSRFMiddleware,
+                secret_key=self.config.csrf_secret,
+                secure_cookies=self.config.secure_cookies,
             )
         app.on_shutdown(self.renderer.close)
 
@@ -116,14 +123,36 @@ class InertiaPlugin(Plugin):
         *,
         flash: dict[str, Any] | None = None,
         errors: dict[str, str] | None = None,
+        clear_history: bool = False,
     ) -> InertiaRedirect:
         """Redirect after a write, carrying flash messages or validation errors to the next page."""
-        if flash or errors:
-            request.session[self.config.flash_key] = {"flash": flash or {}, "errors": errors or {}}
+        if flash or errors or clear_history:
+            request.session[self.config.flash_key] = {
+                "flash": flash or {},
+                "errors": errors or {},
+                "clear_history": clear_history,
+            }
         return InertiaRedirect(url)
 
+    def back(self, request: Request, **options: Any) -> InertiaRedirect:
+        """Redirect to the referring page. Takes the same options as ``redirect``."""
+        return self.redirect(request, referer_path(request.headers.get("referer") or ""), **options)
+
+    def location(self, request: Request, url: str) -> Response:
+        """Leave the Inertia app: an external site or a non-Inertia page."""
+        if request.headers.get("x-inertia") is None:
+            return InertiaRedirect(url)
+        if "\r" in url or "\n" in url:
+            raise ValueError("Invalid redirect URL")
+        return Response(status_code=409, headers={"x-inertia-location": url})
+
     async def render(
-        self, component: str, props: dict[str, Any] | None, request: Request
+        self,
+        component: str,
+        props: dict[str, Any] | None,
+        request: Request,
+        *,
+        encrypt_history: bool | None = None,
     ) -> Response:
         is_inertia = request.headers.get("x-inertia") is not None
         props = {**self.shared_data.all(), **(props or {})}
@@ -150,6 +179,11 @@ class InertiaPlugin(Plugin):
         resolved["flash"] = stored.get("flash", {})
         resolved["errors"] = stored.get("errors", {})
 
+        expired = bool(self._csrf and request.cookies.get(EXPIRED_COOKIE))
+        if expired:
+            resolved["flash"] = {**resolved["flash"], "error": self.config.csrf_message}
+            resolved["errors"] = {**resolved["errors"], "csrf": self.config.csrf_message}
+
         url = quote(request.scope.get("root_path", "") + request.path, safe="/%:@")
         query = request.scope.get("query_string", b"").decode("latin-1")
         page = {
@@ -158,6 +192,10 @@ class InertiaPlugin(Plugin):
             "url": f"{url}?{query}" if query else url,
             "version": self.version_string,
         }
+        if self.config.encrypt_history if encrypt_history is None else encrypt_history:
+            page["encryptHistory"] = True
+        if stored.get("clear_history"):
+            page["clearHistory"] = True
 
         if is_inertia:
             response: Response = InertiaResponse(page)
@@ -171,6 +209,8 @@ class InertiaPlugin(Plugin):
                 "set-cookie",
                 f"XSRF-TOKEN={self._csrf.generate_token()}; Path=/; SameSite=Lax{secure}",
             )
+        if expired:
+            response.headers.add("set-cookie", f"{EXPIRED_COOKIE}=; Path=/; Max-Age=0")
         return response
 
     @staticmethod

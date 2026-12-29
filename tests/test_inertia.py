@@ -36,6 +36,14 @@ def build(tmp_path, **options):
     async def remove():
         return InertiaRedirect("/", status=302)
 
+    @app.post("/bye")
+    async def bye(request: Request):
+        return plugin.redirect(request, "/", clear_history=True)
+
+    @app.get("/out")
+    async def out(request: Request):
+        return plugin.location(request, "https://example.com/")
+
     return TestClient(app)
 
 
@@ -110,3 +118,28 @@ def test_asset_version_sources(tmp_path, monkeypatch):
     assert AssetManager().from_manifest(str(manifest)).get_version() == "m1"
     assert len(AssetManager().from_directory(str(tmp_path)).get_version()) == 16
     assert AssetManager().get_version() == "1.0.0"
+
+
+def test_history_flags(tmp_path):
+    client = build(tmp_path, encrypt_history=True)
+    assert client.get("/", headers=INERTIA).json()["encryptHistory"] is True
+    cookie = client.post("/bye").headers["set-cookie"].split(";")[0]
+    headers = {**INERTIA, "Cookie": cookie}
+    assert client.get("/", headers=headers).json()["clearHistory"] is True
+    assert "clearHistory" not in client.get("/", headers=headers).json()
+
+
+def test_expired_csrf_redirects_back(tmp_path):
+    client = build(tmp_path, csrf_secret="s" * 32)
+    headers = {**INERTIA, "Referer": "http://evil.test//other.test/x?a=1"}
+    response = client.post("/save", headers=headers)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/other.test/x?a=1"
+    page = client.get("/", headers={**INERTIA, "Cookie": "inertia_csrf_expired=1"}).json()
+    assert page["props"]["errors"]["csrf"]
+
+
+def test_location(tmp_path):
+    response = build(tmp_path).get("/out", headers=INERTIA)
+    assert response.status_code == 409
+    assert response.headers["x-inertia-location"] == "https://example.com/"
